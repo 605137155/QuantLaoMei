@@ -1,0 +1,21 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python -c \"from src.data.collector import DataManager; print\\('Data module OK'\\)\")",
+      "Bash(python -c \"from src.strategy.engine import StrategyEngine; print\\('Strategy module OK'\\)\")",
+      "Bash(python -c \"from src.notification.notifier import NotificationManager; print\\('Notification module OK'\\)\")",
+      "Bash(python -c \"from src.gui.main_window import MainWindow; print\\('GUI module OK'\\)\")",
+      "Bash(python -c ' *)",
+      "Bash(python test_install.py)",
+      "Bash(python test_scanner.py)",
+      "Bash(pip uninstall *)",
+      "Bash(python test_alpaca.py)",
+      "Bash(python test_specific_stocks.py)",
+      "Bash(python test_yesterday_close.py)",
+      "WebSearch",
+      "WebFetch(domain:www.itick.org)",
+      "WebFetch(domain:polygon.io)",
+      "WebFetch(domain:massive.com)"
+    ]
+  }
+}

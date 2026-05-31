@@ -1,0 +1,30 @@
+# Stock Monitor System Dependencies
+
+# Data Sources
+finnhub-python>=2.4.0
+yfinance>=0.2.0
+
+# Data Processing
+pandas>=1.5.0
+numpy>=1.21.0
+
+# Configuration
+python-dotenv>=0.19.0
+pyyaml>=6.0
+
+# Scheduling
+schedule>=1.1.0
+
+# Network
+requests>=2.28.0
+websocket-client>=1.5.0
+
+# GUI
+PyQt6>=6.4.0
+
+# Desktop Notifications
+win10toast-click>=0.1.2
+plyer>=2.0.0
+
+# Logging
+loguru>=0.7.0
