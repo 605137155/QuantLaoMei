@@ -21,6 +21,8 @@ class StrategySignal:
     change_percent: float
     volume_usd: float
     message: str
+    price_before: Optional[float] = None  # 异动前价格（盘前异动用）
+    time_diff: Optional[float] = None     # 异动耗时秒数（盘前异动用）
 
 
 class BaseStrategy(ABC):
@@ -51,22 +53,39 @@ class SuddenRiseStrategy(BaseStrategy):
         self.time_window_minutes = config.get('time_window_minutes', 5)
 
     def check(self, symbol: str, data: Dict, history: List[Dict]) -> Optional[StrategySignal]:
-        """检查是否突然上涨"""
+        """检查是否突然上涨
+
+        优先使用 TradingView 的 change_5m（近5分钟涨幅），
+        若无则回退到历史数据自算。
+        """
+        current_price = data.get('current_price', 0)
+        change_5m = data.get('change_5m')  # TradingView 近5分钟涨幅
+
+        # ---- 方式一：直接使用 TradingView 的 change_5m ----
+        if change_5m is not None and change_5m >= self.threshold_percent:
+            signal = StrategySignal(
+                symbol=symbol,
+                strategy_name=self.name,
+                timestamp=datetime.now(),
+                price=current_price,
+                change_percent=change_5m,
+                volume_usd=data.get('volume_usd', 0),
+                message=f"{symbol} 突然上涨 {change_5m:.2f}%（5分钟）"
+            )
+            self.add_signal(signal)
+            return signal
+
+        # ---- 方式二：回退到历史数据自算（原有逻辑） ----
         if not history or len(history) < 2:
             return None
 
-        current_price = data.get('current_price', 0)
         change_percent = data.get('change_percent', 0)
-
-        # 检查涨幅是否超过阈值
         if change_percent < self.threshold_percent:
             return None
 
-        # 检查是否在时间窗口内
         current_time = datetime.now()
         window_start = current_time - timedelta(minutes=self.time_window_minutes)
 
-        # 检查历史数据中是否有低点
         recent_history = [
             h for h in history
             if h.get('timestamp', current_time) >= window_start
@@ -75,7 +94,6 @@ class SuddenRiseStrategy(BaseStrategy):
         if not recent_history:
             return None
 
-        # 计算从窗口内最低点的涨幅
         min_price = min(h.get('current_price', current_price) for h in recent_history)
         rise_from_low = ((current_price - min_price) / min_price) * 100
 
@@ -92,6 +110,91 @@ class SuddenRiseStrategy(BaseStrategy):
             self.add_signal(signal)
             return signal
 
+        return None
+
+
+class PreMarketSurgeStrategy(BaseStrategy):
+    """盘前异动检测策略
+
+    通过对比连续扫描的价格快照，检测短时间内（10~60秒）的突然异动。
+    需要配合 PriceHistoryTracker 使用。
+    """
+
+    def __init__(self, config: Dict):
+        super().__init__("pre_market_surge", config)
+        self.time_window = config.get('time_window_seconds', 30)  # 检测时间窗口（秒）
+        self.min_change_pct = config.get('min_change_pct', 2.0)   # 最小涨幅阈值（%）
+        self.min_volume = config.get('min_volume', 1000)          # 最小成交量
+        self.cooldown_seconds = config.get('cooldown_seconds', 60)  # 冷却时间（秒）
+        # 记录每只股票上次触发的时间，避免重复告警
+        self._last_alert: Dict[str, float] = {}
+
+    def check_with_tracker(self, symbol: str, data: Dict,
+                           tracker: 'PriceHistoryTracker') -> Optional[StrategySignal]:
+        """使用 PriceHistoryTracker 检测异动
+
+        Args:
+            symbol: 股票代码
+            data: 当前数据（含 current_price, volume 等）
+            tracker: 价格历史追踪器
+
+        Returns:
+            StrategySignal 如果检测到异动，否则 None
+        """
+        import time as _time
+
+        current_price = data.get('current_price', 0)
+        if current_price <= 0:
+            return None
+
+        # 检查冷却时间
+        last_alert_time = self._last_alert.get(symbol, 0)
+        if _time.time() - last_alert_time < self.cooldown_seconds:
+            return None
+
+        # 记录当前快照
+        tracker.record(
+            symbol=symbol,
+            price=current_price,
+            volume=data.get('volume', 0),
+            change_percent=data.get('change_percent', 0),
+            relative_volume=data.get('relative_volume')
+        )
+
+        # 检测异动
+        surge = tracker.detect_surge(
+            symbol=symbol,
+            current_price=current_price,
+            time_window=self.time_window,
+            min_change_pct=self.min_change_pct,
+            min_volume=self.min_volume
+        )
+
+        if surge:
+            self._last_alert[symbol] = _time.time()
+            direction = "急涨" if surge.price_change_pct > 0 else "急跌"
+            signal = StrategySignal(
+                symbol=symbol,
+                strategy_name=self.name,
+                timestamp=datetime.now(),
+                price=current_price,
+                change_percent=surge.price_change_pct,
+                volume_usd=surge.volume_now * current_price,
+                message=(
+                    f"⚡ {symbol} {direction} {abs(surge.price_change_pct):.2f}%"
+                    f"（{surge.time_diff:.0f}秒内）"
+                    f"  ${surge.price_before:.2f} → ${surge.price_after:.2f}"
+                ),
+                price_before=surge.price_before,
+                time_diff=surge.time_diff
+            )
+            self.add_signal(signal)
+            return signal
+
+        return None
+
+    def check(self, symbol: str, data: Dict, history: List[Dict]) -> Optional[StrategySignal]:
+        """标准接口（不使用，此策略需要 check_with_tracker）"""
         return None
 
 
@@ -207,6 +310,10 @@ class StrategyEngine:
         if 'volume_surge' in strategies_config:
             self.strategies['volume_surge'] = VolumeSurgeStrategy(strategies_config['volume_surge'])
 
+        # 初始化盘前异动策略
+        if 'pre_market_surge' in strategies_config:
+            self.strategies['pre_market_surge'] = PreMarketSurgeStrategy(strategies_config['pre_market_surge'])
+
         # 初始化组合策略
         combined_config = self.config.get('combined_strategies', {})
         for name, cfg in combined_config.items():
@@ -241,6 +348,31 @@ class StrategyEngine:
             except Exception as e:
                 logger.error(f"策略{name}检查失败: {e}")
         return signals
+
+    def check_premarket_surge(self, symbol: str, data: Dict,
+                              tracker: 'PriceHistoryTracker') -> Optional[StrategySignal]:
+        """检查盘前异动（使用 PriceHistoryTracker）
+
+        Args:
+            symbol: 股票代码
+            data: 当前数据
+            tracker: 价格历史追踪器
+
+        Returns:
+            StrategySignal 如果检测到异动，否则 None
+        """
+        strategy = self.strategies.get('pre_market_surge')
+        if not strategy or not isinstance(strategy, PreMarketSurgeStrategy):
+            return None
+
+        try:
+            signal = strategy.check_with_tracker(symbol, data, tracker)
+            if signal:
+                self._notify_callbacks(signal)
+            return signal
+        except Exception as e:
+            logger.error(f"盘前异动策略检查失败: {e}")
+            return None
 
     def get_strategy(self, name: str) -> Optional[BaseStrategy]:
         """获取策略"""

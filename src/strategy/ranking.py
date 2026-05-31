@@ -20,6 +20,8 @@ class StockRanking:
     volume_usd: float
     market_phase: str  # pre_market, regular, after_hours
     timestamp: datetime
+    change_5m: Optional[float] = None  # 近5分钟涨幅（%）
+    open_price: Optional[float] = None  # 当日开盘价
 
 
 class MarketPhaseDetector:

@@ -91,10 +91,10 @@ class StockMonitorApp:
 
     def _on_strategy_signal(self, signal):
         """策略信号回调"""
-        # 发送通知
+        # 发送桌面通知
         self.notification_manager.notify_strategy_signal(signal)
 
-        # 更新GUI
+        # 更新GUI - 发送到「触发策略」Tab
         if self.main_window:
             self.main_window.add_triggered_stock(
                 signal.symbol,

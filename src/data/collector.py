@@ -365,11 +365,16 @@ class DataManager:
             return self.finnhub_collector.cache.cache
         return self.cache.cache
 
-    def get_market_rankings(self, top_n: int = 30) -> List[Dict]:
-        """获取全市场涨幅排行"""
-        # 优先使用TradingView
+    def get_market_rankings(self, top_n: int = 30, phase: str = 'regular') -> List[Dict]:
+        """获取全市场涨幅排行
+
+        Args:
+            top_n: 返回前N名
+            phase: 市场阶段 ('pre_market', 'regular', 'after_hours')
+        """
+        # 优先使用TradingView（支持盘前数据）
         if self.tradingview_scanner:
-            return self.tradingview_scanner.get_top_gainers(top_n)
+            return self.tradingview_scanner.get_top_gainers(top_n, phase=phase)
         # 备用：使用Finviz
         if self.finviz_scanner:
             return self.finviz_scanner.get_top_gainers(top_n)

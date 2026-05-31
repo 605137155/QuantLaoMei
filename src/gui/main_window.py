@@ -12,7 +12,7 @@ from PyQt6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QPushButton,
     QLabel, QHeaderView, QGroupBox, QGridLayout,
     QStatusBar, QMessageBox, QTabWidget, QComboBox,
-    QSplitter, QFrame
+    QSplitter, QFrame, QLineEdit
 )
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QThread
 from PyQt6.QtGui import QColor, QFont, QIcon, QAction
@@ -37,7 +37,7 @@ class RankingTable(QTableWidget):
         """设置UI"""
         # 设置列
         columns = [
-            "排名", "股票代码", "当前价格", "涨幅(%)", "成交额($)", "操作"
+            "排名", "股票代码", "当前价格", "涨幅(%)", "5分钟涨幅", "开盘价", "开盘涨幅", "成交额($)", "操作"
         ]
         self.setColumnCount(len(columns))
         self.setHorizontalHeaderLabels(columns)
@@ -56,6 +56,9 @@ class RankingTable(QTableWidget):
         header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(6, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(7, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(8, QHeaderView.ResizeMode.ResizeToContents)
 
         # 设置样式
         self.setStyleSheet("""
@@ -117,9 +120,42 @@ class RankingTable(QTableWidget):
                 change_item.setForeground(QColor("#ff0000"))  # 红色
             self.setItem(row, 3, change_item)
 
+            # 5分钟涨幅（带颜色）
+            if ranking.change_5m is not None:
+                change5_item = QTableWidgetItem(f"{ranking.change_5m:+.2f}%")
+                if ranking.change_5m > 0:
+                    change5_item.setForeground(QColor("#00ff00"))
+                elif ranking.change_5m < 0:
+                    change5_item.setForeground(QColor("#ff0000"))
+            else:
+                change5_item = QTableWidgetItem("--")
+                change5_item.setForeground(QColor("#666666"))
+            self.setItem(row, 4, change5_item)
+
+            # 当日开盘价
+            if ranking.open_price is not None and ranking.open_price > 0:
+                open_item = QTableWidgetItem(f"${ranking.open_price:.2f}")
+            else:
+                open_item = QTableWidgetItem("--")
+                open_item.setForeground(QColor("#666666"))
+            self.setItem(row, 5, open_item)
+
+            # 开盘到当前涨幅（带颜色）
+            if ranking.open_price and ranking.open_price > 0 and ranking.current_price > 0:
+                change_open = ((ranking.current_price - ranking.open_price) / ranking.open_price) * 100
+                change_open_item = QTableWidgetItem(f"{change_open:+.2f}%")
+                if change_open > 0:
+                    change_open_item.setForeground(QColor("#00ff00"))
+                elif change_open < 0:
+                    change_open_item.setForeground(QColor("#ff0000"))
+            else:
+                change_open_item = QTableWidgetItem("--")
+                change_open_item.setForeground(QColor("#666666"))
+            self.setItem(row, 6, change_open_item)
+
             # 成交额
             volume_item = QTableWidgetItem(f"${ranking.volume_usd:,.0f}")
-            self.setItem(row, 4, volume_item)
+            self.setItem(row, 7, volume_item)
 
             # 查看图表按钮
             chart_btn = QPushButton("查看图表")
@@ -137,10 +173,571 @@ class RankingTable(QTableWidget):
                 }
             """)
             chart_btn.clicked.connect(lambda checked, s=ranking.symbol: self.chart_requested.emit(s))
-            self.setCellWidget(row, 5, chart_btn)
+            self.setCellWidget(row, 8, chart_btn)
 
     def on_cell_clicked(self, row: int, col: int):
         """单元格点击事件"""
+        symbol_item = self.item(row, 1)
+        if symbol_item:
+            self.stock_selected.emit(symbol_item.text())
+
+
+class VolumeRankingTable(QTableWidget):
+    """异常成交量排行榜表格"""
+
+    stock_selected = pyqtSignal(str)
+    chart_requested = pyqtSignal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setup_ui()
+
+    def setup_ui(self):
+        """设置UI"""
+        columns = [
+            "排名", "股票代码", "当前价格", "相对成交量", "当前成交量", "10日均量",
+            "涨幅(%)", "开盘价", "开盘涨幅", "操作"
+        ]
+        self.setColumnCount(len(columns))
+        self.setHorizontalHeaderLabels(columns)
+
+        self.setAlternatingRowColors(True)
+        self.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        self.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+
+        header = self.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(6, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(7, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(8, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(9, QHeaderView.ResizeMode.ResizeToContents)
+
+        self.setStyleSheet("""
+            QTableWidget {
+                background-color: #1e1e1e;
+                alternate-background-color: #2d2d2d;
+                color: #ffffff;
+                gridline-color: #3d3d3d;
+                border: 1px solid #3d3d3d;
+            }
+            QTableWidget::item {
+                padding: 5px;
+                border-bottom: 1px solid #3d3d3d;
+            }
+            QTableWidget::item:selected {
+                background-color: #0078d7;
+            }
+            QHeaderView::section {
+                background-color: #2d2d2d;
+                color: #ffffff;
+                padding: 5px;
+                border: 1px solid #3d3d3d;
+                font-weight: bold;
+            }
+        """)
+
+        self.cellClicked.connect(self.on_cell_clicked)
+
+    def update_rankings(self, data_list: list):
+        """更新异常成交量排行榜
+
+        Args:
+            data_list: TradingView 数据字典列表，需含 relative_volume 等字段
+        """
+        self.setRowCount(0)
+
+        for i, data in enumerate(data_list):
+            row = self.rowCount()
+            self.insertRow(row)
+
+            # 排名
+            rank_item = QTableWidgetItem(str(i + 1))
+            rank_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            if i < 3:
+                rank_item.setForeground(QColor("#ffd700"))
+            self.setItem(row, 0, rank_item)
+
+            # 股票代码
+            symbol = data.get('symbol', '')
+            symbol_item = QTableWidgetItem(symbol)
+            symbol_item.setFont(QFont("Arial", 11, QFont.Weight.Bold))
+            self.setItem(row, 1, symbol_item)
+
+            # 当前价格
+            price = data.get('current_price', 0)
+            price_item = QTableWidgetItem(f"${price:.2f}")
+            self.setItem(row, 2, price_item)
+
+            # 相对成交量（核心指标，带颜色高亮）
+            rel_vol = data.get('relative_volume', 0) or 0
+            rel_vol_item = QTableWidgetItem(f"{rel_vol:.2f}x")
+            if rel_vol >= 5:
+                rel_vol_item.setForeground(QColor("#ff4444"))  # 深红：极端放量
+            elif rel_vol >= 3:
+                rel_vol_item.setForeground(QColor("#ff8800"))  # 橙色：大幅放量
+            elif rel_vol >= 2:
+                rel_vol_item.setForeground(QColor("#ffcc00"))  # 黄色：明显放量
+            else:
+                rel_vol_item.setForeground(QColor("#00ff00"))  # 绿色：温和放量
+            self.setItem(row, 3, rel_vol_item)
+
+            # 当前成交量
+            volume = data.get('volume', 0) or 0
+            volume_item = QTableWidgetItem(f"{volume:,}")
+            self.setItem(row, 4, volume_item)
+
+            # 10日均量
+            avg_vol = data.get('avg_volume_10d', 0) or 0
+            avg_vol_item = QTableWidgetItem(f"{avg_vol:,}")
+            self.setItem(row, 5, avg_vol_item)
+
+            # 涨幅
+            change = data.get('change_percent', 0) or 0
+            change_item = QTableWidgetItem(f"{change:+.2f}%")
+            if change > 0:
+                change_item.setForeground(QColor("#00ff00"))
+            elif change < 0:
+                change_item.setForeground(QColor("#ff0000"))
+            self.setItem(row, 6, change_item)
+
+            # 当日开盘价
+            open_price = data.get('open_price')
+            if open_price and open_price > 0:
+                open_item = QTableWidgetItem(f"${open_price:.2f}")
+            else:
+                open_item = QTableWidgetItem("--")
+                open_item.setForeground(QColor("#666666"))
+            self.setItem(row, 7, open_item)
+
+            # 开盘到当前涨幅
+            if open_price and open_price > 0 and price > 0:
+                change_open = ((price - open_price) / open_price) * 100
+                change_open_item = QTableWidgetItem(f"{change_open:+.2f}%")
+                if change_open > 0:
+                    change_open_item.setForeground(QColor("#00ff00"))
+                elif change_open < 0:
+                    change_open_item.setForeground(QColor("#ff0000"))
+            else:
+                change_open_item = QTableWidgetItem("--")
+                change_open_item.setForeground(QColor("#666666"))
+            self.setItem(row, 8, change_open_item)
+
+            # 查看图表按钮
+            chart_btn = QPushButton("查看图表")
+            chart_btn.setStyleSheet("""
+                QPushButton {
+                    background-color: #0078d7;
+                    color: white;
+                    border: none;
+                    padding: 5px 10px;
+                    font-size: 11px;
+                    border-radius: 3px;
+                }
+                QPushButton:hover {
+                    background-color: #006cbd;
+                }
+            """)
+            chart_btn.clicked.connect(lambda checked, s=symbol: self.chart_requested.emit(s))
+            self.setCellWidget(row, 9, chart_btn)
+
+    def on_cell_clicked(self, row: int, col: int):
+        symbol_item = self.item(row, 1)
+        if symbol_item:
+            self.stock_selected.emit(symbol_item.text())
+
+
+class PreMarketSurgeTable(QTableWidget):
+    """盘前异动表格（前后两次扫描价格对比）"""
+
+    stock_selected = pyqtSignal(str)
+    chart_requested = pyqtSignal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._prev_prices: Dict[str, float] = {}   # 上一次扫描的价格 {symbol: price}
+        self._prev_volumes: Dict[str, int] = {}    # 上一次扫描的累计成交量 {symbol: volume}
+        self._surge_counts: Dict[str, int] = {}     # 每只股票的累计突涨次数
+        self.setup_ui()
+
+    def setup_ui(self):
+        """设置UI"""
+        columns = [
+            "时间", "股票代码", "当前价格", "10秒涨幅", "突涨次数",
+            "10秒成交额", "上次价格", "当日涨幅", "操作"
+        ]
+        self.setColumnCount(len(columns))
+        self.setHorizontalHeaderLabels(columns)
+
+        self.setAlternatingRowColors(True)
+        self.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        self.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+
+        header = self.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(6, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(7, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(8, QHeaderView.ResizeMode.ResizeToContents)
+
+        self.setStyleSheet("""
+            QTableWidget {
+                background-color: #1e1e1e;
+                alternate-background-color: #2d2d2d;
+                color: #ffffff;
+                gridline-color: #3d3d3d;
+                border: 1px solid #3d3d3d;
+            }
+            QTableWidget::item {
+                padding: 5px;
+                border-bottom: 1px solid #3d3d3d;
+            }
+            QTableWidget::item:selected {
+                background-color: #0078d7;
+            }
+            QHeaderView::section {
+                background-color: #2d2d2d;
+                color: #ffffff;
+                padding: 5px;
+                border: 1px solid #3d3d3d;
+                font-weight: bold;
+            }
+        """)
+
+        self.cellClicked.connect(self.on_cell_clicked)
+
+    def update_surge_rankings(self, market_data: dict, min_change_10s: float = 15.0):
+        """对比前后两次扫描，找出 10 秒内涨幅超过阈值的股票（累积模式）
+
+        异动记录不清空，持续追加到表格顶部，最新的在最上面。
+
+        Args:
+            market_data: 当前扫描的全部数据 {symbol: data_dict}
+            min_change_10s: 10秒内涨幅阈值（%），默认 15%
+        """
+        # 计算每只股票相对于上次扫描的涨幅和成交额增量
+        surge_list = []
+        for symbol, data in market_data.items():
+            current_price = data.get('current_price', 0)
+            current_volume = data.get('volume', 0) or 0
+            if current_price <= 0:
+                continue
+
+            prev_price = self._prev_prices.get(symbol)
+            prev_volume = self._prev_volumes.get(symbol)
+
+            if prev_price and prev_price > 0:
+                change_10s = ((current_price - prev_price) / prev_price) * 100
+                if abs(change_10s) >= min_change_10s:
+                    # 计算 10 秒内新增成交额
+                    if prev_volume is not None and current_volume >= prev_volume:
+                        vol_delta = current_volume - prev_volume
+                        vol_delta_usd = vol_delta * current_price
+                    else:
+                        vol_delta_usd = 0
+
+                    self._surge_counts[symbol] = self._surge_counts.get(symbol, 0) + 1
+                    surge_list.append({
+                        'symbol': symbol,
+                        'current_price': current_price,
+                        'prev_price': prev_price,
+                        'change_10s': change_10s,
+                        'surge_count': self._surge_counts[symbol],
+                        'change_percent': data.get('change_percent', 0),
+                        'vol_delta_usd': vol_delta_usd,
+                    })
+
+        # 按 10 秒涨幅降序排列
+        surge_list.sort(key=lambda x: abs(x['change_10s']), reverse=True)
+
+        # 插入到表格顶部（最新的在最上面），不清空旧记录
+        for item in reversed(surge_list):  # 反序插入，保证涨幅最高的排最前
+            self.insertRow(0)
+
+            # 时间戳
+            time_item = QTableWidgetItem(datetime.now().strftime("%H:%M:%S"))
+            time_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.setItem(0, 0, time_item)
+
+            # 股票代码
+            symbol_item = QTableWidgetItem(item['symbol'])
+            symbol_item.setFont(QFont("Arial", 11, QFont.Weight.Bold))
+            self.setItem(0, 1, symbol_item)
+
+            # 当前价格
+            price_item = QTableWidgetItem(f"${item['current_price']:.2f}")
+            self.setItem(0, 2, price_item)
+
+            # 10秒涨幅（核心指标）
+            change_10s = item['change_10s']
+            change_item = QTableWidgetItem(f"{change_10s:+.2f}%")
+            if change_10s >= 20:
+                change_item.setForeground(QColor("#ff4444"))
+            elif change_10s >= 15:
+                change_item.setForeground(QColor("#ff8800"))
+            else:
+                change_item.setForeground(QColor("#ffcc00"))
+            self.setItem(0, 3, change_item)
+
+            # 突涨次数
+            count = item['surge_count']
+            count_item = QTableWidgetItem(str(count))
+            count_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            if count >= 5:
+                count_item.setForeground(QColor("#ff4444"))
+            elif count >= 3:
+                count_item.setForeground(QColor("#ff8800"))
+            elif count >= 2:
+                count_item.setForeground(QColor("#ffcc00"))
+            self.setItem(0, 4, count_item)
+
+            # 10秒成交额
+            vol_usd = item['vol_delta_usd']
+            if vol_usd >= 200000:
+                vol_item = QTableWidgetItem(f"${vol_usd:,.0f}")
+                vol_item.setForeground(QColor("#ff4444"))
+            elif vol_usd >= 50000:
+                vol_item = QTableWidgetItem(f"${vol_usd:,.0f}")
+                vol_item.setForeground(QColor("#ff8800"))
+            elif vol_usd >= 10000:
+                vol_item = QTableWidgetItem(f"${vol_usd:,.0f}")
+                vol_item.setForeground(QColor("#ffcc00"))
+            elif vol_usd > 0:
+                vol_item = QTableWidgetItem(f"${vol_usd:,.0f}")
+                vol_item.setForeground(QColor("#00ff00"))
+            else:
+                vol_item = QTableWidgetItem("--")
+                vol_item.setForeground(QColor("#666666"))
+            self.setItem(0, 5, vol_item)
+
+            # 上次价格
+            prev_item = QTableWidgetItem(f"${item['prev_price']:.2f}")
+            prev_item.setForeground(QColor("#888888"))
+            self.setItem(0, 6, prev_item)
+
+            # 当日涨幅
+            change_daily = item['change_percent'] or 0
+            daily_item = QTableWidgetItem(f"{change_daily:+.2f}%")
+            if change_daily > 0:
+                daily_item.setForeground(QColor("#00ff00"))
+            elif change_daily < 0:
+                daily_item.setForeground(QColor("#ff0000"))
+            self.setItem(0, 7, daily_item)
+
+            # 查看图表按钮
+            chart_btn = QPushButton("查看图表")
+            chart_btn.setStyleSheet("""
+                QPushButton {
+                    background-color: #0078d7;
+                    color: white;
+                    border: none;
+                    padding: 5px 10px;
+                    font-size: 11px;
+                    border-radius: 3px;
+                }
+                QPushButton:hover {
+                    background-color: #006cbd;
+                }
+            """)
+            chart_btn.clicked.connect(lambda checked, s=item['symbol']: self.chart_requested.emit(s))
+            self.setCellWidget(0, 8, chart_btn)
+
+        # 限制最大行数（防止表格无限增长）
+        max_rows = 200
+        while self.rowCount() > max_rows:
+            self.removeRow(self.rowCount() - 1)
+
+        # 保存本次扫描的价格和成交量，供下次对比
+        self._prev_prices = {
+            symbol: data.get('current_price', 0)
+            for symbol, data in market_data.items()
+            if data.get('current_price', 0) > 0
+        }
+        self._prev_volumes = {
+            symbol: data.get('volume', 0) or 0
+            for symbol, data in market_data.items()
+        }
+
+    def on_cell_clicked(self, row: int, col: int):
+        symbol_item = self.item(row, 1)
+        if symbol_item:
+            self.stock_selected.emit(symbol_item.text())
+
+
+class AfterHoursSieveTable(QTableWidget):
+    """盘后筛选表格：从异常成交量中筛选跳空大但盘中没动的个股"""
+
+    stock_selected = pyqtSignal(str)
+    chart_requested = pyqtSignal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setup_ui()
+
+    def setup_ui(self):
+        """设置UI"""
+        columns = [
+            "排名", "股票代码", "当前价格", "当日涨幅", "开盘涨幅",
+            "相对成交量", "流通市值(万$)", "成交量", "操作"
+        ]
+        self.setColumnCount(len(columns))
+        self.setHorizontalHeaderLabels(columns)
+
+        self.setAlternatingRowColors(True)
+        self.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        self.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+
+        header = self.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(6, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(7, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(8, QHeaderView.ResizeMode.ResizeToContents)
+
+        self.setStyleSheet("""
+            QTableWidget {
+                background-color: #1e1e1e;
+                alternate-background-color: #2d2d2d;
+                color: #ffffff;
+                gridline-color: #3d3d3d;
+                border: 1px solid #3d3d3d;
+            }
+            QTableWidget::item {
+                padding: 5px;
+                border-bottom: 1px solid #3d3d3d;
+            }
+            QTableWidget::item:selected {
+                background-color: #0078d7;
+            }
+            QHeaderView::section {
+                background-color: #2d2d2d;
+                color: #ffffff;
+                padding: 5px;
+                border: 1px solid #3d3d3d;
+                font-weight: bold;
+            }
+        """)
+
+        self.cellClicked.connect(self.on_cell_clicked)
+
+    def update_sieve(self, data_list: list):
+        """更新盘后筛选结果"""
+        self.setRowCount(0)
+
+        for i, data in enumerate(data_list):
+            row = self.rowCount()
+            self.insertRow(row)
+
+            # 排名
+            rank_item = QTableWidgetItem(str(i + 1))
+            rank_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            if i < 3:
+                rank_item.setForeground(QColor("#ffd700"))
+            self.setItem(row, 0, rank_item)
+
+            # 股票代码
+            symbol = data.get('symbol', '')
+            symbol_item = QTableWidgetItem(symbol)
+            symbol_item.setFont(QFont("Arial", 11, QFont.Weight.Bold))
+            self.setItem(row, 1, symbol_item)
+
+            # 当前价格
+            price = data.get('current_price', 0)
+            price_item = QTableWidgetItem(f"${price:.2f}")
+            self.setItem(row, 2, price_item)
+
+            # 当日涨幅（大，红色高亮）
+            change_daily = data.get('change_percent', 0) or 0
+            change_item = QTableWidgetItem(f"{change_daily:+.2f}%")
+            if change_daily >= 20:
+                change_item.setForeground(QColor("#ff4444"))
+            elif change_daily >= 10:
+                change_item.setForeground(QColor("#ff8800"))
+            else:
+                change_item.setForeground(QColor("#ffcc00"))
+            self.setItem(row, 3, change_item)
+
+            # 开盘涨幅（小，绿色表示盘中没怎么动）
+            open_price = data.get('open_price')
+            if open_price and open_price > 0 and price > 0:
+                change_open = ((price - open_price) / open_price) * 100
+                change_open_item = QTableWidgetItem(f"{change_open:+.2f}%")
+                if abs(change_open) <= 1:
+                    change_open_item.setForeground(QColor("#888888"))  # 几乎没动
+                elif abs(change_open) <= 3:
+                    change_open_item.setForeground(QColor("#aaaaaa"))
+                else:
+                    change_open_item.setForeground(QColor("#00ff00"))
+            else:
+                change_open_item = QTableWidgetItem("--")
+                change_open_item.setForeground(QColor("#666666"))
+            self.setItem(row, 4, change_open_item)
+
+            # 相对成交量
+            rel_vol = data.get('relative_volume', 0) or 0
+            rel_vol_item = QTableWidgetItem(f"{rel_vol:.2f}x")
+            if rel_vol >= 5:
+                rel_vol_item.setForeground(QColor("#ff4444"))
+            elif rel_vol >= 3:
+                rel_vol_item.setForeground(QColor("#ff8800"))
+            elif rel_vol >= 2:
+                rel_vol_item.setForeground(QColor("#ffcc00"))
+            else:
+                rel_vol_item.setForeground(QColor("#00ff00"))
+            self.setItem(row, 5, rel_vol_item)
+
+            # 流通市值（万美金）
+            market_cap = data.get('market_cap_float', 0) or data.get('market_cap', 0) or 0
+            cap_wan = market_cap / 10000  # 转为万美金
+            if cap_wan >= 100000:
+                cap_item = QTableWidgetItem(f"{cap_wan:,.0f}")
+                cap_item.setForeground(QColor("#ff4444"))
+            elif cap_wan >= 10000:
+                cap_item = QTableWidgetItem(f"{cap_wan:,.0f}")
+                cap_item.setForeground(QColor("#ff8800"))
+            else:
+                cap_item = QTableWidgetItem(f"{cap_wan:,.0f}")
+            self.setItem(row, 6, cap_item)
+
+            # 成交量
+            volume = data.get('volume', 0) or 0
+            vol_item = QTableWidgetItem(f"{volume:,}")
+            self.setItem(row, 7, vol_item)
+
+            # 查看图表按钮
+            chart_btn = QPushButton("查看图表")
+            chart_btn.setStyleSheet("""
+                QPushButton {
+                    background-color: #0078d7;
+                    color: white;
+                    border: none;
+                    padding: 5px 10px;
+                    font-size: 11px;
+                    border-radius: 3px;
+                }
+                QPushButton:hover {
+                    background-color: #006cbd;
+                }
+            """)
+            chart_btn.clicked.connect(lambda checked, s=symbol: self.chart_requested.emit(s))
+            self.setCellWidget(row, 8, chart_btn)
+
+    def on_cell_clicked(self, row: int, col: int):
         symbol_item = self.item(row, 1)
         if symbol_item:
             self.stock_selected.emit(symbol_item.text())
@@ -496,6 +1093,22 @@ class MainWindow(QMainWindow):
         self.ranking_tab = self.create_ranking_tab()
         self.tab_widget.addTab(self.ranking_tab, "涨幅排行榜")
 
+        # 盘前涨幅排行榜标签页
+        self.premarket_ranking_tab = self.create_premarket_ranking_tab()
+        self.tab_widget.addTab(self.premarket_ranking_tab, "盘前涨幅排行榜")
+
+        # 异常成交量排行榜标签页
+        self.volume_ranking_tab = self.create_volume_ranking_tab()
+        self.tab_widget.addTab(self.volume_ranking_tab, "异常成交量")
+
+        # 盘前异动标签页
+        self.premarket_surge_tab = self.create_premarket_surge_tab()
+        self.tab_widget.addTab(self.premarket_surge_tab, "盘前异动")
+
+        # 盘后异动筛选标签页
+        self.after_hours_sieve_tab = self.create_after_hours_sieve_tab()
+        self.tab_widget.addTab(self.after_hours_sieve_tab, "盘后异动筛选")
+
         # 触发策略标签页
         self.triggered_tab = self.create_triggered_tab()
         self.tab_widget.addTab(self.triggered_tab, "触发策略")
@@ -585,6 +1198,9 @@ class MainWindow(QMainWindow):
         """)
         select_layout.addWidget(self.phase_combo)
 
+        # 阶段切换时自动刷新显示
+        self.phase_combo.currentIndexChanged.connect(self.on_phase_changed)
+
         select_layout.addStretch()
 
         # 状态标签
@@ -601,6 +1217,329 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.ranking_table)
 
         return tab
+
+    def create_premarket_ranking_tab(self) -> QWidget:
+        """创建盘前涨幅排行榜标签页"""
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+
+        # 顶部选择栏
+        select_layout = QHBoxLayout()
+
+        # 股票列表选择
+        list_label = QLabel("股票列表:")
+        list_label.setStyleSheet("color: #ffffff; font-size: 14px;")
+        select_layout.addWidget(list_label)
+
+        self.premarket_stock_list_combo = QComboBox()
+        self.premarket_stock_list_combo.addItems(["全部", "S&P 500", "科技股", "中概股", "小盘股", "生物科技"])
+        self.premarket_stock_list_combo.setCurrentText("全部")
+        self.premarket_stock_list_combo.setStyleSheet("""
+            QComboBox {
+                background-color: #2d2d2d;
+                color: #ffffff;
+                border: 1px solid #3d3d3d;
+                padding: 5px;
+                min-width: 100px;
+            }
+            QComboBox::drop-down {
+                border: none;
+            }
+            QComboBox QAbstractItemView {
+                background-color: #2d2d2d;
+                color: #ffffff;
+                selection-background-color: #0078d7;
+            }
+        """)
+        select_layout.addWidget(self.premarket_stock_list_combo)
+
+        select_layout.addStretch()
+
+        # 状态标签
+        self.premarket_status_label = QLabel("等待盘前数据...")
+        self.premarket_status_label.setStyleSheet("color: #888888; font-size: 12px;")
+        select_layout.addWidget(self.premarket_status_label)
+
+        layout.addLayout(select_layout)
+
+        # 盘前涨幅排行榜
+        self.premarket_ranking_table = RankingTable()
+        self.premarket_ranking_table.stock_selected.connect(self.on_stock_selected)
+        self.premarket_ranking_table.chart_requested.connect(self.open_stock_chart)
+        layout.addWidget(self.premarket_ranking_table)
+
+        return tab
+
+    def create_volume_ranking_tab(self) -> QWidget:
+        """创建异常成交量排行榜标签页"""
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+
+        # 顶部选择栏
+        select_layout = QHBoxLayout()
+
+        # 筛选说明
+        filter_label = QLabel("筛选条件: 相对成交量 >")
+        filter_label.setStyleSheet("color: #ffffff; font-size: 14px;")
+        select_layout.addWidget(filter_label)
+
+        self.volume_filter_combo = QComboBox()
+        self.volume_filter_combo.addItems(["1.5x", "2.0x", "3.0x", "5.0x"])
+        self.volume_filter_combo.setCurrentText("2.0x")
+        self.volume_filter_combo.setStyleSheet("""
+            QComboBox {
+                background-color: #2d2d2d;
+                color: #ffffff;
+                border: 1px solid #3d3d3d;
+                padding: 5px;
+                min-width: 80px;
+            }
+            QComboBox::drop-down {
+                border: none;
+            }
+            QComboBox QAbstractItemView {
+                background-color: #2d2d2d;
+                color: #ffffff;
+                selection-background-color: #0078d7;
+            }
+        """)
+        self.volume_filter_combo.currentIndexChanged.connect(self.on_volume_filter_changed)
+        select_layout.addWidget(self.volume_filter_combo)
+
+        select_layout.addStretch()
+
+        # 状态标签
+        self.volume_status_label = QLabel("等待数据...")
+        self.volume_status_label.setStyleSheet("color: #888888; font-size: 12px;")
+        select_layout.addWidget(self.volume_status_label)
+
+        layout.addLayout(select_layout)
+
+        # 异常成交量排行榜
+        self.volume_ranking_table = VolumeRankingTable()
+        self.volume_ranking_table.stock_selected.connect(self.on_stock_selected)
+        self.volume_ranking_table.chart_requested.connect(self.open_stock_chart)
+        layout.addWidget(self.volume_ranking_table)
+
+        return tab
+
+    def on_volume_filter_changed(self):
+        """成交量筛选条件变化时刷新显示"""
+        if self.tradingview_scanner and self.tradingview_scanner.market_data:
+            self.update_volume_rankings_display()
+
+    def create_premarket_surge_tab(self) -> QWidget:
+        """创建盘前异动标签页"""
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+
+        # 顶部状态栏
+        top_layout = QHBoxLayout()
+
+        # 说明标签
+        desc_label = QLabel("⚡ 盘前异动：涨幅超过 15% 的个股（爬虫实时检测）")
+        desc_label.setStyleSheet("color: #ff8800; font-size: 13px; font-weight: bold;")
+        top_layout.addWidget(desc_label)
+
+        top_layout.addStretch()
+
+        # 状态标签
+        self.surge_status_label = QLabel("等待数据...")
+        self.surge_status_label.setStyleSheet("color: #888888; font-size: 12px;")
+        top_layout.addWidget(self.surge_status_label)
+
+        layout.addLayout(top_layout)
+
+        # 盘前异动表格
+        self.premarket_surge_table = PreMarketSurgeTable()
+        self.premarket_surge_table.stock_selected.connect(self.on_stock_selected)
+        self.premarket_surge_table.chart_requested.connect(self.open_stock_chart)
+        layout.addWidget(self.premarket_surge_table)
+
+        return tab
+
+    def update_premarket_surge_display(self):
+        """更新盘前异动排行榜（对比前后两次扫描的价格）"""
+        if not self.tradingview_scanner or not self.tradingview_scanner.market_data:
+            self.surge_status_label.setText("等待数据...")
+            return
+
+        market_data = self.tradingview_scanner.market_data
+        self.premarket_surge_table.update_surge_rankings(market_data, min_change_10s=15.0)
+        count = self.premarket_surge_table.rowCount()
+        self.surge_status_label.setText(f"{count} 只异动股票 (10秒内涨幅 ≥ 15%)")
+
+    def create_after_hours_sieve_tab(self) -> QWidget:
+        """创建盘后异动筛选标签页：从异常成交量中筛选跳空大但盘中没动的个股"""
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+
+        # 顶部筛选条件
+        filter_layout = QHBoxLayout()
+
+        input_style = """
+            QLineEdit {
+                background-color: #2d2d2d; color: #ffffff;
+                border: 1px solid #3d3d3d; padding: 4px;
+                min-width: 60px; max-width: 80px;
+                font-size: 13px;
+            }
+        """
+
+        # 当日涨幅下限
+        daily_label = QLabel("当日涨幅 ≥")
+        daily_label.setStyleSheet("color: #ffffff; font-size: 13px;")
+        filter_layout.addWidget(daily_label)
+
+        self.sieve_daily_input = QLineEdit("15")
+        self.sieve_daily_input.setStyleSheet(input_style)
+        self.sieve_daily_input.setPlaceholderText("%")
+        filter_layout.addWidget(self.sieve_daily_input)
+
+        pct1 = QLabel("%")
+        pct1.setStyleSheet("color: #ffffff; font-size: 13px;")
+        filter_layout.addWidget(pct1)
+
+        # 开盘到当前涨幅上限
+        open_label = QLabel("  开盘变动 ≤")
+        open_label.setStyleSheet("color: #ffffff; font-size: 13px;")
+        filter_layout.addWidget(open_label)
+
+        self.sieve_open_input = QLineEdit("30")
+        self.sieve_open_input.setStyleSheet(input_style)
+        self.sieve_open_input.setPlaceholderText("%")
+        filter_layout.addWidget(self.sieve_open_input)
+
+        pct2 = QLabel("%")
+        pct2.setStyleSheet("color: #ffffff; font-size: 13px;")
+        filter_layout.addWidget(pct2)
+
+        # 相对成交量下限
+        vol_label = QLabel("  相对成交量 ≥")
+        vol_label.setStyleSheet("color: #ffffff; font-size: 13px;")
+        filter_layout.addWidget(vol_label)
+
+        self.sieve_vol_input = QLineEdit("2")
+        self.sieve_vol_input.setStyleSheet(input_style)
+        self.sieve_vol_input.setPlaceholderText("x")
+        filter_layout.addWidget(self.sieve_vol_input)
+
+        x_label = QLabel("x")
+        x_label.setStyleSheet("color: #ffffff; font-size: 13px;")
+        filter_layout.addWidget(x_label)
+
+        # 流通市值下限
+        cap_label = QLabel("  流通市值 ≥")
+        cap_label.setStyleSheet("color: #ffffff; font-size: 13px;")
+        filter_layout.addWidget(cap_label)
+
+        cap_input_style = """
+            QLineEdit {
+                background-color: #2d2d2d; color: #ffffff;
+                border: 1px solid #3d3d3d; padding: 4px;
+                min-width: 80px; max-width: 100px;
+                font-size: 13px;
+            }
+        """
+        self.sieve_cap_input = QLineEdit("100")
+        self.sieve_cap_input.setStyleSheet(cap_input_style)
+        self.sieve_cap_input.setPlaceholderText("万美金")
+        filter_layout.addWidget(self.sieve_cap_input)
+
+        cap_unit = QLabel("万$")
+        cap_unit.setStyleSheet("color: #ffffff; font-size: 13px;")
+        filter_layout.addWidget(cap_unit)
+
+        # 筛选按钮
+        sieve_btn = QPushButton("筛 选")
+        sieve_btn.setStyleSheet("""
+            QPushButton {
+                background-color: #0078d7; color: white;
+                border: none; padding: 5px 20px;
+                font-size: 13px; font-weight: bold;
+                border-radius: 3px; margin-left: 10px;
+            }
+            QPushButton:hover { background-color: #006cbd; }
+        """)
+        sieve_btn.clicked.connect(self.update_after_hours_sieve_display)
+        filter_layout.addWidget(sieve_btn)
+
+        filter_layout.addStretch()
+
+        # 状态标签
+        self.sieve_status_label = QLabel("等待数据...")
+        self.sieve_status_label.setStyleSheet("color: #888888; font-size: 12px;")
+        filter_layout.addWidget(self.sieve_status_label)
+
+        layout.addLayout(filter_layout)
+
+        # 说明
+        desc_label = QLabel("💡 筛选逻辑：当日涨幅大（跳空）但开盘后没怎么动的个股，可能有延续性")
+        desc_label.setStyleSheet("color: #888888; font-size: 11px; padding: 2px 0;")
+        layout.addWidget(desc_label)
+
+        # 盘后异动筛选表格
+        self.sieve_table = AfterHoursSieveTable()
+        self.sieve_table.stock_selected.connect(self.on_stock_selected)
+        self.sieve_table.chart_requested.connect(self.open_stock_chart)
+        layout.addWidget(self.sieve_table)
+
+        return tab
+
+    def update_after_hours_sieve_display(self):
+        """更新盘后异动筛选结果"""
+        if not self.tradingview_scanner or not self.tradingview_scanner.volume_data:
+            self.sieve_status_label.setText("等待异常成交量数据...")
+            return
+
+        # 读取手动输入的阈值
+        try:
+            min_daily = float(self.sieve_daily_input.text().strip() or "15")
+            max_open = float(self.sieve_open_input.text().strip() or "30")
+            min_vol = float(self.sieve_vol_input.text().strip() or "2")
+            min_cap = float(self.sieve_cap_input.text().strip() or "100")  # 万美金
+        except ValueError:
+            self.sieve_status_label.setText("⚠️ 请输入有效数字")
+            return
+
+        # 从异常成交量数据中筛选
+        result = []
+        for symbol, data in self.tradingview_scanner.volume_data.items():
+            change_daily = data.get('change_percent', 0) or 0
+            rel_vol = data.get('relative_volume', 0) or 0
+            open_price = data.get('open_price')
+            current_price = data.get('current_price', 0)
+            market_cap = data.get('market_cap_float', 0) or data.get('market_cap', 0) or 0
+
+            # 条件1：当日涨幅 >= min_daily
+            if change_daily < min_daily:
+                continue
+
+            # 条件2：相对成交量 >= min_vol
+            if rel_vol < min_vol:
+                continue
+
+            # 条件3：开盘到当前涨幅 <= max_open
+            if open_price and open_price > 0 and current_price > 0:
+                change_open = abs(((current_price - open_price) / open_price) * 100)
+                if change_open > max_open:
+                    continue
+            else:
+                continue
+
+            # 条件4：市值 >= min_cap（万美金 → 美金）
+            if market_cap < min_cap * 10000:
+                continue
+
+            result.append(data)
+
+        # 按当日涨幅降序排列
+        result.sort(key=lambda x: x.get('change_percent', 0), reverse=True)
+
+        self.sieve_table.update_sieve(result)
+        self.sieve_status_label.setText(
+            f"{len(result)} 只 (涨≥{min_daily}% 开盘≤{max_open}% 量≥{min_vol}x 市值≥{min_cap:,.0f}万$)"
+        )
 
     def create_triggered_tab(self) -> QWidget:
         """创建触发策略标签页"""
@@ -784,6 +1723,8 @@ class MainWindow(QMainWindow):
                     if self.tradingview_scanner:
                         top_n = self.config.get('ranking', {}).get('top_n', 30)
                         self.tradingview_scanner.scan_market(top_n)
+                        # 同时扫描异常成交量（独立请求，不受涨幅过滤限制）
+                        self.tradingview_scanner.scan_volume_surge(top_n)
                     # 备用：Finviz + Alpaca组合
                     elif self.finviz_scanner and self.alpaca_collector and self.alpaca_collector.data_client:
                         top_n = self.config.get('ranking', {}).get('top_n', 30)
@@ -811,6 +1752,44 @@ class MainWindow(QMainWindow):
             thread = threading.Thread(target=do_scan, daemon=True)
             thread.start()
 
+    def _get_current_phase(self) -> str:
+        """获取当前应使用的市场阶段（考虑用户下拉选择）"""
+        phase_text = self.phase_combo.currentText()
+        if phase_text == "自动检测":
+            return self.ranking_manager.phase_detector.get_current_phase()
+        elif phase_text == "盘前":
+            return "pre_market"
+        elif phase_text == "盘中":
+            return "regular"
+        elif phase_text == "盘后":
+            return "after_hours"
+        return self.ranking_manager.phase_detector.get_current_phase()
+
+    def _get_phase_aware_data(self, data: Dict, phase: str) -> tuple:
+        """根据市场阶段返回对应的价格、涨幅、成交额、5分钟涨幅和开盘价
+
+        Returns:
+            (price, change_percent, volume_usd, change_5m, open_price)
+        """
+        change_5m = data.get('change_5m')
+        open_price = data.get('open_price')
+        if phase == 'pre_market' and data.get('premarket_price') is not None:
+            price = data['premarket_price']
+            change = data.get('premarket_change', 0) or 0
+            volume = data.get('premarket_volume', 0) or 0
+            return price, change, volume * price, change_5m, open_price
+        else:
+            # 盘中/盘后/休市 — 原有逻辑不变
+            price = data.get('current_price', 0)
+            change = data.get('change_percent', 0)
+            volume = data.get('volume', 0)
+            return price, change, volume * price, change_5m, open_price
+
+    def on_phase_changed(self):
+        """市场阶段选择变化时刷新显示"""
+        if self.tradingview_scanner and self.tradingview_scanner.market_data:
+            self.update_rankings_display()
+
     def update_rankings_display(self):
         """更新排行榜显示"""
         rankings = []
@@ -819,18 +1798,24 @@ class MainWindow(QMainWindow):
         # 优先使用TradingView
         if self.tradingview_scanner and self.tradingview_scanner.market_data:
             top_n = self.config.get('ranking', {}).get('top_n', 30)
-            market_rankings = self.tradingview_scanner.get_top_gainers(top_n)
+            current_phase = self._get_current_phase()
+            # 休市时降级为盘中数据
+            effective_phase = current_phase if current_phase != 'closed' else 'regular'
+            market_rankings = self.tradingview_scanner.get_top_gainers(top_n, phase=effective_phase)
 
             from src.strategy.ranking import StockRanking
             for i, data in enumerate(market_rankings):
+                price, change, volume_usd, change_5m, open_price = self._get_phase_aware_data(data, effective_phase)
                 ranking = StockRanking(
                     rank=i + 1,
                     symbol=data.get('symbol', ''),
-                    current_price=data.get('current_price', 0),
-                    change_percent=data.get('change_percent', 0),
-                    volume_usd=data.get('volume', 0) * data.get('current_price', 0),
-                    market_phase='regular',
-                    timestamp=data.get('timestamp', datetime.now())
+                    current_price=price,
+                    change_percent=change,
+                    volume_usd=volume_usd,
+                    market_phase=effective_phase,
+                    timestamp=data.get('timestamp', datetime.now()),
+                    change_5m=change_5m,
+                    open_price=open_price
                 )
                 rankings.append(ranking)
 
@@ -840,6 +1825,8 @@ class MainWindow(QMainWindow):
         # 备用：使用Finviz
         elif self.finviz_scanner and self.finviz_scanner.market_data:
             top_n = self.config.get('ranking', {}).get('top_n', 30)
+            current_phase = self._get_current_phase()
+            effective_phase = current_phase if current_phase != 'closed' else 'regular'
             market_rankings = self.finviz_scanner.get_top_gainers(top_n)
 
             from src.strategy.ranking import StockRanking
@@ -850,7 +1837,7 @@ class MainWindow(QMainWindow):
                     current_price=data.get('current_price', 0),
                     change_percent=data.get('change_percent', 0),
                     volume_usd=data.get('volume_usd', 0),
-                    market_phase='regular',
+                    market_phase=effective_phase,
                     timestamp=data.get('timestamp', datetime.now())
                 )
                 rankings.append(ranking)
@@ -861,6 +1848,8 @@ class MainWindow(QMainWindow):
         # 备用：使用Alpaca
         elif self.alpaca_collector and self.alpaca_collector.data_client:
             top_n = self.config.get('ranking', {}).get('top_n', 30)
+            current_phase = self._get_current_phase()
+            effective_phase = current_phase if current_phase != 'closed' else 'regular'
             market_rankings = self.alpaca_collector.get_top_gainers(top_n)
 
             from src.strategy.ranking import StockRanking
@@ -871,7 +1860,7 @@ class MainWindow(QMainWindow):
                     current_price=data.get('current_price', 0),
                     change_percent=data.get('change_percent', 0),
                     volume_usd=data.get('volume_usd', 0),
-                    market_phase='regular',
+                    market_phase=effective_phase,
                     timestamp=data.get('timestamp', datetime.now())
                 )
                 rankings.append(ranking)
@@ -882,6 +1871,8 @@ class MainWindow(QMainWindow):
         # 备用：使用yfinance扫描器
         elif self.market_scanner and self.market_scanner.market_data:
             top_n = self.config.get('ranking', {}).get('top_n', 30)
+            current_phase = self._get_current_phase()
+            effective_phase = current_phase if current_phase != 'closed' else 'regular'
             market_rankings = self.market_scanner.get_top_gainers(top_n)
 
             from src.strategy.ranking import StockRanking
@@ -892,7 +1883,7 @@ class MainWindow(QMainWindow):
                     current_price=data.get('current_price', 0),
                     change_percent=data.get('change_percent', 0),
                     volume_usd=data.get('volume_usd', 0),
-                    market_phase='regular',
+                    market_phase=effective_phase,
                     timestamp=data.get('timestamp', datetime.now())
                 )
                 rankings.append(ranking)
@@ -923,6 +1914,76 @@ class MainWindow(QMainWindow):
         current_phase = self.ranking_manager.phase_detector.get_current_phase()
         phase_name = self.ranking_manager.phase_detector.get_phase_name(current_phase)
         self.control_panel.set_phase(phase_name)
+
+        # 同时更新盘前排行榜
+        self.update_premarket_rankings_display()
+
+        # 同时更新异常成交量排行榜
+        self.update_volume_rankings_display()
+
+        # 同时更新盘前异动排行榜
+        self.update_premarket_surge_display()
+
+        # 同时更新盘后筛选
+        self.update_after_hours_sieve_display()
+
+    def update_premarket_rankings_display(self):
+        """更新盘前涨幅排行榜（独立 Tab）"""
+        rankings = []
+
+        # 仅在盘前时段或有盘前数据时更新
+        current_phase = self.ranking_manager.phase_detector.get_current_phase()
+
+        if self.tradingview_scanner and self.tradingview_scanner.market_data:
+            top_n = self.config.get('ranking', {}).get('top_n', 30)
+            market_rankings = self.tradingview_scanner.get_top_gainers(top_n, phase='pre_market')
+
+            from src.strategy.ranking import StockRanking
+            for i, data in enumerate(market_rankings):
+                price, change, volume_usd, change_5m, open_price = self._get_phase_aware_data(data, 'pre_market')
+                ranking = StockRanking(
+                    rank=i + 1,
+                    symbol=data.get('symbol', ''),
+                    current_price=price,
+                    change_percent=change,
+                    volume_usd=volume_usd,
+                    market_phase='pre_market',
+                    timestamp=data.get('timestamp', datetime.now()),
+                    change_5m=change_5m,
+                    open_price=open_price
+                )
+                rankings.append(ranking)
+
+            stock_count = len(self.tradingview_scanner.market_data)
+            if current_phase == 'pre_market':
+                self.premarket_status_label.setText(f"盘前交易中 - {len(rankings)} 只股票")
+            else:
+                self.premarket_status_label.setText(f"TradingView - {stock_count} 只股票 (非盘前时段)")
+        else:
+            if current_phase == 'pre_market':
+                self.premarket_status_label.setText("等待盘前数据...")
+            else:
+                self.premarket_status_label.setText("非盘前时段")
+
+        self.premarket_ranking_table.update_rankings(rankings)
+
+    def update_volume_rankings_display(self):
+        """更新异常成交量排行榜"""
+        if not self.tradingview_scanner or not self.tradingview_scanner.market_data:
+            self.volume_status_label.setText("无数据")
+            return
+
+        top_n = self.config.get('ranking', {}).get('top_n', 30)
+        # 获取相对成交量最高的股票
+        volume_rankings = self.tradingview_scanner.get_top_volume_surge(top_n)
+
+        # 根据筛选条件过滤
+        filter_text = self.volume_filter_combo.currentText()
+        min_ratio = float(filter_text.replace('x', ''))
+        filtered = [d for d in volume_rankings if (d.get('relative_volume') or 0) >= min_ratio]
+
+        self.volume_ranking_table.update_rankings(filtered)
+        self.volume_status_label.setText(f"{len(filtered)} 只股票 (相对成交量 ≥ {filter_text})")
 
     def update_stock_data(self, symbol: str, data: Dict):
         """更新股票数据"""
