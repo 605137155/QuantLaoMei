@@ -195,7 +195,7 @@ class TradingViewScanner:
         payload = {
             'columns': [
                 'name', 'close', 'change', 'change_abs', 'volume', 'market_cap_basic',
-                'relative_volume_10d_calc', 'average_volume_10d_calc', 'open', 'market_cap_float'
+                'relative_volume_10d_calc', 'average_volume_10d_calc', 'open'
             ],
             'filter': [
                 {'left': 'relative_volume_10d_calc', 'operation': 'greater', 'right': 1.5},
@@ -247,7 +247,6 @@ class TradingViewScanner:
                                     'relative_volume': float(d[6]) if len(d) > 6 and d[6] is not None else None,
                                     'avg_volume_10d': int(float(d[7])) if len(d) > 7 and d[7] else 0,
                                     'open_price': float(d[8]) if len(d) > 8 and d[8] else None,
-                                    'market_cap_float': float(d[9]) if len(d) > 9 and d[9] else 0,
                                     'timestamp': datetime.now()
                                 }
                                 all_data.append(data_entry)
