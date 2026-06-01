@@ -1723,7 +1723,9 @@ class MainWindow(QMainWindow):
                     if self.tradingview_scanner:
                         top_n = self.config.get('ranking', {}).get('top_n', 30)
                         self.tradingview_scanner.scan_market(top_n)
-                        # 同时扫描异常成交量（独立请求，不受涨幅过滤限制）
+                        # 盘前扫描（专用 premarket_change 排序）
+                        self.tradingview_scanner.scan_premarket(top_n, min_premarket_change=5.0)
+                        # 异常成交量扫描
                         self.tradingview_scanner.scan_volume_surge(top_n)
                     # 备用：Finviz + Alpaca组合
                     elif self.finviz_scanner and self.alpaca_collector and self.alpaca_collector.data_client:
@@ -1928,13 +1930,40 @@ class MainWindow(QMainWindow):
         self.update_after_hours_sieve_display()
 
     def update_premarket_rankings_display(self):
-        """更新盘前涨幅排行榜（独立 Tab）"""
+        """更新盘前涨幅排行榜（独立 Tab）— 使用专用盘前扫描数据"""
         rankings = []
-
-        # 仅在盘前时段或有盘前数据时更新
         current_phase = self.ranking_manager.phase_detector.get_current_phase()
 
-        if self.tradingview_scanner and self.tradingview_scanner.market_data:
+        # 优先使用专用盘前扫描数据（premarket_change 排序）
+        if self.tradingview_scanner and self.tradingview_scanner.premarket_data:
+            top_n = self.config.get('ranking', {}).get('top_n', 30)
+            market_rankings = self.tradingview_scanner.get_premarket_top_gainers(top_n)
+
+            from src.strategy.ranking import StockRanking
+            for i, data in enumerate(market_rankings):
+                # 盘前数据中 current_price 已经是 premarket_close
+                price = data.get('premarket_price') or data.get('current_price', 0)
+                change = data.get('premarket_change') or data.get('change_percent', 0)
+                volume = data.get('premarket_volume') or data.get('volume', 0)
+                volume_usd = volume * price
+
+                ranking = StockRanking(
+                    rank=i + 1,
+                    symbol=data.get('symbol', ''),
+                    current_price=price,
+                    change_percent=change,
+                    volume_usd=volume_usd,
+                    market_phase='pre_market',
+                    timestamp=data.get('timestamp', datetime.now()),
+                    change_5m=None,
+                    open_price=data.get('open_price')
+                )
+                rankings.append(ranking)
+
+            self.premarket_status_label.setText(f"盘前交易中 - {len(rankings)} 只股票")
+
+        # 降级：使用 market_data 中的盘前字段
+        elif self.tradingview_scanner and self.tradingview_scanner.market_data:
             top_n = self.config.get('ranking', {}).get('top_n', 30)
             market_rankings = self.tradingview_scanner.get_top_gainers(top_n, phase='pre_market')
 
@@ -1954,11 +1983,7 @@ class MainWindow(QMainWindow):
                 )
                 rankings.append(ranking)
 
-            stock_count = len(self.tradingview_scanner.market_data)
-            if current_phase == 'pre_market':
-                self.premarket_status_label.setText(f"盘前交易中 - {len(rankings)} 只股票")
-            else:
-                self.premarket_status_label.setText(f"TradingView - {stock_count} 只股票 (非盘前时段)")
+            self.premarket_status_label.setText(f"降级模式 - {len(rankings)} 只股票")
         else:
             if current_phase == 'pre_market':
                 self.premarket_status_label.setText("等待盘前数据...")

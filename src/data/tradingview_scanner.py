@@ -29,6 +29,10 @@ class TradingViewScanner:
         self.volume_data: Dict[str, Dict] = {}
         self.volume_last_update: Optional[datetime] = None
 
+        # 数据缓存（盘前涨幅排行，独立缓存）
+        self.premarket_data: Dict[str, Dict] = {}
+        self.premarket_last_update: Optional[datetime] = None
+
         # 数据缓存（盘前异动排行，独立缓存）
         self.surge_data: Dict[str, Dict] = {}
         self.surge_last_update: Optional[datetime] = None
@@ -184,6 +188,120 @@ class TradingViewScanner:
 
         logger.error("TradingView扫描失败，已达到最大重试次数")
         return []
+
+    def scan_premarket(self, top_n: int = 30, min_premarket_change: float = 5.0) -> List[Dict]:
+        """专门扫描盘前涨幅排行
+
+        使用 premarket_change 过滤和排序，不依赖 change（当日涨幅）。
+        解决盘前阶段 change 字段不准确的问题。
+
+        Args:
+            top_n: 返回前N名
+            min_premarket_change: 盘前涨幅最低阈值（%），默认 5%
+        """
+        url = 'https://scanner.tradingview.com/america/scan'
+
+        payload = {
+            'columns': [
+                'name', 'close', 'change', 'change_abs', 'volume', 'market_cap_basic',
+                'premarket_close', 'premarket_change', 'premarket_change_abs', 'premarket_volume',
+                'open'
+            ],
+            'filter': [
+                {'left': 'premarket_change', 'operation': 'greater', 'right': min_premarket_change},
+                {'left': 'is_primary', 'operation': 'equal', 'right': True},
+                {'left': 'exchange', 'operation': 'in_range', 'right': ['NYSE', 'NASDAQ', 'AMEX']}
+            ],
+            'options': {'lang': 'en'},
+            'range': [0, top_n],
+            'sort': {'sortBy': 'premarket_change', 'sortOrder': 'desc'},
+            'symbols': {'query': {'types': ['stock', 'dr']}}
+        }
+
+        for attempt in range(self.max_retries):
+            try:
+                logger.info(f"TradingView盘前扫描尝试 {attempt + 1}/{self.max_retries}...")
+                start_time = time.time()
+
+                response = requests.post(
+                    url,
+                    json=payload,
+                    headers=self._get_headers(),
+                    timeout=10
+                )
+
+                elapsed = time.time() - start_time
+
+                if response.status_code == 200:
+                    data = response.json()
+                    symbols = data.get('data', [])
+
+                    all_data = []
+                    for item in symbols:
+                        try:
+                            d = item.get('d', [])
+                            if len(d) >= 5:
+                                full_symbol = item.get('s', '')
+                                symbol = full_symbol.split(':')[-1] if ':' in full_symbol else full_symbol
+
+                                data_entry = {
+                                    'symbol': symbol,
+                                    'full_symbol': full_symbol,
+                                    'name': d[0] if len(d) > 0 else '',
+                                    'current_price': float(d[6]) if len(d) > 6 and d[6] else float(d[1]) if d[1] else 0,  # 优先用 premarket_close
+                                    'change_percent': float(d[7]) if len(d) > 7 and d[7] else float(d[2]) if d[2] else 0,  # 优先用 premarket_change
+                                    'change_abs': float(d[8]) if len(d) > 8 and d[8] else float(d[3]) if d[3] else 0,
+                                    'volume': int(float(d[9])) if len(d) > 9 and d[9] else int(float(d[4])) if d[4] else 0,  # 优先用 premarket_volume
+                                    'market_cap': float(d[5]) if len(d) > 5 and d[5] else 0,
+                                    'premarket_price': float(d[6]) if len(d) > 6 and d[6] else None,
+                                    'premarket_change': float(d[7]) if len(d) > 7 and d[7] else None,
+                                    'premarket_change_abs': float(d[8]) if len(d) > 8 and d[8] else None,
+                                    'premarket_volume': int(float(d[9])) if len(d) > 9 and d[9] else 0,
+                                    'open_price': float(d[10]) if len(d) > 10 and d[10] else None,
+                                    'timestamp': datetime.now()
+                                }
+                                all_data.append(data_entry)
+                        except Exception as e:
+                            logger.debug(f"处理盘前数据失败: {e}")
+                            continue
+
+                    self.premarket_data = {d['symbol']: d for d in all_data}
+                    self.premarket_last_update = datetime.now()
+
+                    logger.info(f"TradingView盘前扫描完成，{len(all_data)}只股票（盘前涨幅>{min_premarket_change}%），耗时{elapsed:.1f}秒")
+                    return all_data
+
+                elif response.status_code == 429:
+                    logger.warning(f"TradingView限流(429)，等待{self.backoff_on_429}秒后重试...")
+                    time.sleep(self.backoff_on_429)
+                    continue
+
+                else:
+                    logger.error(f"TradingView盘前请求失败: {response.status_code}")
+                    if attempt < self.max_retries - 1:
+                        time.sleep(2)
+                    continue
+
+            except Exception as e:
+                logger.error(f"TradingView盘前扫描失败: {e}")
+                if attempt < self.max_retries - 1:
+                    time.sleep(2)
+                    continue
+
+        logger.error("TradingView盘前扫描失败，已达到最大重试次数")
+        return []
+
+    def get_premarket_top_gainers(self, top_n: int = 30) -> List[Dict]:
+        """获取盘前涨幅前N名（从专用缓存）"""
+        if not self.premarket_data:
+            return self.scan_premarket(top_n)
+
+        sorted_data = sorted(
+            self.premarket_data.values(),
+            key=lambda x: x.get('premarket_change', 0) or 0,
+            reverse=True
+        )
+        return sorted_data[:top_n]
 
     def scan_volume_surge(self, top_n: int = 30) -> List[Dict]:
         """独立扫描异常成交量排行（不受涨幅过滤限制）
@@ -469,11 +587,19 @@ class TradingViewScanner:
     def _periodic_scan_loop(self, top_n: int):
         """定期扫描循环"""
         volume_scan_counter = 0
+        premarket_scan_counter = 0
         while self.is_running:
             try:
                 # 执行涨幅扫描（一次请求拿到所有数据）
                 self.scan_market(top_n)
                 self._notify_callbacks(self.market_data)
+
+                # 每轮额外执行盘前扫描（盘前阶段）
+                premarket_scan_counter += 1
+                if premarket_scan_counter >= 2:
+                    premarket_scan_counter = 0
+                    time.sleep(1)
+                    self.scan_premarket(top_n, min_premarket_change=5.0)
 
                 # 每3轮额外执行一次异常成交量扫描（独立请求）
                 volume_scan_counter += 1
